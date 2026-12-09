@@ -205,6 +205,9 @@ prisma/
   seed.ts               11 classes TH+EN + demo users + AppSettings row (upsert, safe to re-run)
 prisma.config.ts        Schema path, seed command (tsx), DATABASE_URL
 ecosystem.config.js     PM2 (cluster ×2, port 3344, logs in ./logs/) — see Deployment
+docs/
+  RESEARCH_SUMMARY.md   Thai summary for the 5-chapter research report (architecture, DB, tests)
+  DEPLOY_SERVER_PM2.md  Thai step-by-step guide: Windows Server + PM2 (3344), HTTPS proxy, backup
 public/model/           ⛔ Edge Impulse model — see rules above
 ```
 
