@@ -265,6 +265,10 @@ async function main() {
       create: { ...u, passwordHash },
     });
   }
+  // Global AI settings: create the single row with defaults, never overwrite an admin's choice.
+  await prisma.appSettings.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } });
+  console.log("Ensured AppSettings row (id 1); existing values kept.");
+
   console.log(`Seeded ${users.length} demo users: ${users.map((u) => u.username).join(", ")}.`);
 }
 

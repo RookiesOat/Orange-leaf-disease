@@ -35,10 +35,37 @@ jose (JWT), bcryptjs, lucide-react.
   vector and `ret` (iOS Safari memory). Read `Module.HEAPU8` *after* `_malloc`.
 - **No realtime loop** (`requestAnimationFrame`, `setInterval`) — float32 model overheats
   phones. Two modes only: Manual (default, "สแกนภาพนี้" button) and Auto (see camera rules).
-- `isUncertain(results)` is true when: top label is `unknows`, **top-1 < 0.85**, or the
-  **`unknows` score >= 0.05** anywhere in the results (`CONFIDENCE_THRESHOLD`,
+- `isUncertain(results, thresholds)` is true when: top label is `unknows`, **top-1 <
+  `minConfidence`**, or the **`unknows` score >= `maxUnknownScore`** anywhere in the results.
+  Thresholds come from the global AI settings (below); defaults **0.85 / 0.05**
+  (`DEFAULT_AI_SETTINGS` in `lib/ai-settings.ts`, also `CONFIDENCE_THRESHOLD` /
   `UNKNOWN_MAX_SCORE`). The model is forced to pick a citrus class even for faces/rooms
-  (e.g. a face → `canker_orange` 81.5 %), so keep these strict.
+  (e.g. a face → `canker_orange` 81.5 %), so keep the defaults strict.
+
+## Global AI settings (`AppSettings`, admin-controlled)
+
+- Table `AppSettings` (schema `orange_leaf`), **single row `id = 1`**: `minConfidence`
+  (Float, default 0.85, allowed 0.50–0.95), `maxUnknownScore` (Float, default 0.05, allowed
+  0.01–0.30), `colorGatekeeperEnabled` (Boolean, default true), `updatedAt`, `updatedById`
+  → `User.id` (`onDelete: SetNull`, last admin who saved).
+- `lib/ai-settings.ts` (client-safe): types, `DEFAULT_AI_SETTINGS`, `SETTINGS_RANGE`,
+  `AI_PRESETS` (Flexible 70 %/15 %, Standard 85 %/5 %, Strict 90 %/3 %),
+  `parseAiSettingsInput` (values rounded to 0.01; codes `settings.minConfidence`,
+  `settings.maxUnknownScore`, `settings.colorGatekeeper`), `sanitizeAiSettings`.
+  `lib/app-settings.ts` (server-only): `getAppSettings()` (defaults when no row) and
+  `saveAppSettings()` (upsert, so it works before `db seed`).
+- `GET /api/settings` — public, `no-store`: `{ minConfidence, maxUnknownScore,
+  colorGatekeeperEnabled, updatedAt }`; never exposes who changed it.
+  `GET /api/admin/settings` — admin, adds `updatedBy`. `PATCH /api/admin/settings` — admin,
+  partial body, validated server-side, saves `updatedById`, returns the new values.
+- `/admin` → "AI Settings" tab (`components/admin/SettingsTab.tsx`): presets, sliders, Color
+  Gatekeeper switch, save, reset-to-defaults (fills the form; still needs Save). Call it
+  "Confidence Threshold", never "accuracy".
+- `Scanner` loads `/api/settings` on open, on `visibilitychange` → visible, and whenever the
+  route is re-shown from `<Activity>` (effects re-run, e.g. coming back from `/admin`).
+  Load failure keeps the current values (defaults at first). A small badge shows
+  `เกณฑ์ ≥ 85%`. Changes reach other users' open tabs on their next reload/re-focus, not live.
+- Seed upserts the row with `update: {}` — it never overwrites an admin's values.
 
 ## Pre-screening gatekeeper (`lib/image-gatekeeper.ts`)
 
@@ -57,6 +84,8 @@ jose (JWT), bcryptjs, lucide-react.
      check and relies on `isUncertain`.
 - Applies to live camera **and** uploads. The "skip colour filter" checkbox (testing grayscale
   images) bypasses only step 2; face check and `isUncertain` still apply.
+- Admins can switch step 2 off for everyone (`AppSettings.colorGatekeeperEnabled`); then the
+  checkbox is hidden and the badge says the colour filter is off. Face check still runs.
 - Change thresholds only in the constants at the top of the file, and update this section.
 
 ## Diagnosis display rules (`Scanner`)
@@ -99,7 +128,7 @@ jose (JWT), bcryptjs, lucide-react.
 ## Users & auth (Guest / User / Admin)
 
 - Roles: Guest (not logged in: scan + see treatment, cannot save), `USER` (saves own scans,
-  sees own history/stats), `ADMIN` (`/admin`: all scans, CSV export, user management).
+  sees own history/stats), `ADMIN` (`/admin`: all scans, CSV export, user management, global AI settings).
 - Session = HS256 JWT (`jose`) in HttpOnly cookie `somdee_session`, 7 days. `lib/auth.ts`
   (`server-only`) signs/verifies and **re-loads the user from the DB on every request**, so
   role changes and deletions apply immediately. `secure` follows the request protocol so a
@@ -143,31 +172,36 @@ app/
   manifest.ts, icon.tsx, apple-icon.tsx, icons/[size]/route.tsx   PWA + generated icons
   api/auth/{login,logout,register,me,demo}/route.ts
   api/diseases/route.ts, api/diseases/[label]/route.ts            GET (public)
+  api/settings/route.ts             GET global AI settings (public)
   api/scans/route.ts                GET own scans+stats, POST (members)
   api/scans/[id]/route.ts           DELETE own (admin: any)
   api/admin/users/route.ts          GET, POST           (admin)
   api/admin/users/[id]/route.ts     PATCH, DELETE       (admin)
   api/admin/scans/route.ts          GET ?userId=&label=  (&format=csv, UTF-8 BOM)
+  api/admin/settings/route.ts       GET, PATCH AI settings (admin)
 components/
   providers/            LanguageProvider (t, tErr, lang), AuthProvider (user, login…)
-  admin/                AdminView, AnalyticsTab, UsersTab, BarList
+  admin/                AdminView, AnalyticsTab, UsersTab, SettingsTab, BarList
   Scanner, HistoryView, LoginView, DiseaseLibrary, PageHeader (TH|EN + account chip),
   LocalizedHeader, BottomNav (Admin item only for ADMIN), StatsSummary, TreatmentText, OpenHashTarget
 lib/
-  edge-impulse.ts       WASM classifier singleton, isUncertain (85 % / unknows 5 %)
+  edge-impulse.ts       WASM classifier singleton, isUncertain (thresholds from AppSettings)
   image-gatekeeper.ts   Pre-screening (FaceDetector + HSV colour) before classify
   auth.ts               JWT session, bcrypt, requireUser/requireAdmin (server-only)
   i18n.ts               TH/EN dictionary, translate, diseaseText, formatDate
   fetcher.ts            api() client helper → throws ApiError(code)
   validation.ts         username/password/name rules (shared)
   scans.ts, admin.ts    Prisma selects + stats helpers (server-only)
+  ai-settings.ts        AI settings types/defaults/presets/validation (client-safe)
+  app-settings.ts       AppSettings read/upsert (server-only)
   prisma.ts, db-adapter.ts   PrismaClient singleton; applies ?schema= from DATABASE_URL
   api.ts                jsonError(code) / serverError / readJson
   types.ts, ui.ts       Shared DTO types, badge helpers
   generated/prisma/     Generated client (gitignored; `npm install` runs `prisma generate`)
 prisma/
-  schema.prisma         User (Role enum), Disease (TH+EN), ScanHistory (userId → User, cascade)
-  seed.ts               11 classes TH+EN + demo users (upsert, safe to re-run)
+  schema.prisma         User (Role enum), Disease (TH+EN), ScanHistory (userId → User, cascade),
+                        AppSettings (single row, updatedById → User, SetNull)
+  seed.ts               11 classes TH+EN + demo users + AppSettings row (upsert, safe to re-run)
 prisma.config.ts        Schema path, seed command (tsx), DATABASE_URL
 public/model/           ⛔ Edge Impulse model — see rules above
 ```
@@ -177,7 +211,7 @@ public/model/           ⛔ Edge Impulse model — see rules above
 - Local Postgres DB `orange_disease` is **shared with another app** whose tables
   (`farms`, `devices`, `device_assignments`, `device_credentials`, `_prisma_migrations`)
   live in `public`. This app's tables live in schema **`orange_leaf`**
-  (`DATABASE_URL=...?schema=orange_leaf`): `User`, `Disease`, `ScanHistory` + enum `Role`.
+  (`DATABASE_URL=...?schema=orange_leaf`): `User`, `Disease`, `ScanHistory`, `AppSettings` + enum `Role`.
 - Never run `prisma db push --accept-data-loss` or `prisma migrate reset`, and never point
   this app at the `public` schema — it would drop the other app's tables. Ask first before
   any schema push **and** before `db seed`.

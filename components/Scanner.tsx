@@ -15,12 +15,14 @@ import {
   Save,
   ScanLine,
   ScanSearch,
+  ShieldCheck,
   SwitchCamera,
   UserX,
   Timer,
 } from "lucide-react";
 import { getClassifier, isUncertain, type ClassifyOutput } from "@/lib/edge-impulse";
 import { screenImage, type GateReason } from "@/lib/image-gatekeeper";
+import { DEFAULT_AI_SETTINGS, pct as pctLabel, sanitizeAiSettings, type AiSettings } from "@/lib/ai-settings";
 import type { DiseaseDTO } from "@/lib/types";
 import { api } from "@/lib/fetcher";
 import { categoryText, diseaseText, type MessageKey } from "@/lib/i18n";
@@ -73,6 +75,27 @@ export default function Scanner() {
   const [scanMode, setScanMode] = useState<ScanMode>("manual");
   const [rejection, setRejection] = useState<Rejection | null>(null);
   const [skipColor, setSkipColor] = useState(false); // testing: bypass the colour gate
+  // Global AI thresholds set by admins (GET /api/settings); defaults until loaded or on failure.
+  const [aiSettings, setAiSettings] = useState<AiSettings>(DEFAULT_AI_SETTINGS);
+
+  // Load on open, and again whenever the tab becomes visible. Coming back from /admin also
+  // reloads: with cacheComponents the route is re-shown from <Activity>, which re-runs effects.
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      api<unknown>("/api/settings")
+        .then((raw) => alive && setAiSettings(sanitizeAiSettings(raw)))
+        .catch(() => {}); // keep the current values (defaults 0.85 / 0.05 / true at first)
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void load();
+    };
+    void load();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      alive = false;
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
 
   const diseaseCache = useRef(new Map<string, DiseaseDTO>());
 
@@ -266,14 +289,14 @@ export default function Scanner() {
         setSnapshot(c.toDataURL("image/jpeg", 0.8));
       }
       // 1) Gatekeeper on the same centre square, before the WASM model runs.
-      const gate = await screenImage(source, { skipColor });
+      const gate = await screenImage(source, { skipColor: skipColor || !aiSettings.colorGatekeeperEnabled });
       if (!gate.valid) {
         reject(gate.reason);
         return;
       }
-      // 2) Model, then the strict confidence rule (85 % top-1, unknows < 5 %).
+      // 2) Model, then the confidence rule (admin settings; default 85 % top-1, unknows < 5 %).
       const out = await getClassifier().classify(source);
-      if (isUncertain(out.results)) {
+      if (isUncertain(out.results, aiSettings)) {
         reject("uncertain");
         return;
       }
@@ -455,15 +478,30 @@ export default function Scanner() {
           )}
         </div>
 
-        <label className="mt-2 flex items-center justify-end gap-2 text-xs text-zinc-600">
-          <input
-            type="checkbox"
-            checked={skipColor}
-            onChange={(e) => setSkipColor(e.target.checked)}
-            className="h-4 w-4 accent-leaf-600"
-          />
-          {t("gate.skipColor")}
-        </label>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-zinc-600">
+          <span
+            title={t("settings.badgeTitle", {
+              conf: pctLabel(aiSettings.minConfidence),
+              unknown: pctLabel(aiSettings.maxUnknownScore),
+            })}
+            className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-1 font-medium tabular-nums text-zinc-600 ring-1 ring-zinc-200"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-leaf-600" />
+            {t("settings.badge", { conf: pctLabel(aiSettings.minConfidence) })}
+            {!aiSettings.colorGatekeeperEnabled && <span className="text-amber-700">· {t("settings.badgeColorOff")}</span>}
+          </span>
+          {aiSettings.colorGatekeeperEnabled && (
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={skipColor}
+                onChange={(e) => setSkipColor(e.target.checked)}
+                className="h-4 w-4 accent-leaf-600"
+              />
+              {t("gate.skipColor")}
+            </label>
+          )}
+        </div>
 
         {(cameraError || modelError) && (
           <p className="mt-3 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800 ring-1 ring-red-200">

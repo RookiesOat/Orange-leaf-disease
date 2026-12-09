@@ -7,6 +7,8 @@
  * Safari does not run out of memory.
  */
 
+import { DEFAULT_AI_SETTINGS, type AiSettings } from "@/lib/ai-settings";
+
 export type ClassificationResult = { label: string; value: number };
 
 export type ClassifyOutput = {
@@ -215,20 +217,27 @@ export function getClassifier(): EdgeImpulseClassifier {
   return instance;
 }
 
-/** Top-1 confidence must be at least this to show a diagnosis. */
-export const CONFIDENCE_THRESHOLD = 0.85;
-/** If the "unknows" class scores this much or more, the frame is treated as unclear. */
-export const UNKNOWN_MAX_SCORE = 0.05;
+/** Default top-1 confidence needed to show a diagnosis (admins can change it: AppSettings). */
+export const CONFIDENCE_THRESHOLD = DEFAULT_AI_SETTINGS.minConfidence;
+/** Default "unknows" ceiling: at or above it the frame is treated as unclear. */
+export const UNKNOWN_MAX_SCORE = DEFAULT_AI_SETTINGS.maxUnknownScore;
 export const UNKNOWN_LABEL = "unknows";
+
+export type UncertaintyThresholds = Pick<AiSettings, "minConfidence" | "maxUnknownScore">;
 
 /**
  * True when the result must NOT be shown as a diagnosis: no result, top label is
- * "unknows", top-1 < 85 %, or the "unknows" score is >= 5 % anywhere in the results.
- * The model is forced to pick a citrus class even for faces/rooms, so be strict.
+ * "unknows", top-1 < minConfidence (default 85 %), or the "unknows" score is
+ * >= maxUnknownScore (default 5 %) anywhere in the results. The model is forced to pick a
+ * citrus class even for faces/rooms, so keep these strict. Thresholds come from the
+ * global settings (GET /api/settings) and fall back to the defaults.
  */
-export function isUncertain(results: ClassificationResult[]) {
+export function isUncertain(
+  results: ClassificationResult[],
+  { minConfidence, maxUnknownScore }: UncertaintyThresholds = DEFAULT_AI_SETTINGS,
+) {
   const top = results[0];
-  if (!top || top.label === UNKNOWN_LABEL || top.value < CONFIDENCE_THRESHOLD) return true;
+  if (!top || top.label === UNKNOWN_LABEL || top.value < minConfidence) return true;
   const unknown = results.find((r) => r.label === UNKNOWN_LABEL);
-  return (unknown?.value ?? 0) >= UNKNOWN_MAX_SCORE;
+  return (unknown?.value ?? 0) >= maxUnknownScore;
 }

@@ -14,15 +14,16 @@ enum Role {
 
 /// สมาชิก (เกษตรกร / ผู้ดูแลระบบ)
 model User {
-  id           String        @id @default(cuid())
-  username     String        @unique
-  passwordHash String
-  fullName     String
-  farmName     String?
-  role         Role          @default(USER)
-  createdAt    DateTime      @default(now())
-  updatedAt    DateTime      @updatedAt
-  scans        ScanHistory[]
+  id            String        @id @default(cuid())
+  username      String        @unique
+  passwordHash  String
+  fullName      String
+  farmName      String?
+  role          Role          @default(USER)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  scans         ScanHistory[]
+  settingsEdits AppSettings[]
 }
 
 /// ฐานความรู้โรคและสถานะส้ม (11 คลาส ตรงกับ label ของโมเดล Edge Impulse)
@@ -58,4 +59,15 @@ model ScanHistory {
   @@index([diseaseLabel])
   @@index([createdAt])
   @@index([userId, createdAt])
+}
+
+/// ตั้งค่าเกณฑ์ AI ระดับระบบ (มีแถวเดียว id = 1) — แก้ได้เฉพาะ Admin มีผลกับผู้ใช้ทุกคน
+model AppSettings {
+  id                     Int      @id @default(1)
+  minConfidence          Float    @default(0.85) // 0.50–0.95
+  maxUnknownScore        Float    @default(0.05) // 0.01–0.30
+  colorGatekeeperEnabled Boolean  @default(true)
+  updatedAt              DateTime @updatedAt
+  updatedById            String?
+  updatedBy              User?    @relation(fields: [updatedById], references: [id], onDelete: SetNull)
 }
