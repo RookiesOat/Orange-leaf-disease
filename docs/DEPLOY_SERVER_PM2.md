@@ -482,3 +482,6 @@ pg_restore -h localhost -p 5432 -U somdee_user -d orange_disease -n orange_leaf 
 | แก้ `.env` แล้วไม่มีผล | แอปอ่าน `.env` ตอนเริ่มเท่านั้น | `pm2 reload orange-leaf-disease` |
 | หลังรีสตาร์ตเซิร์ฟเวอร์แอปไม่กลับมา | ยังไม่ได้ `pm2 save` หรือไม่ได้ตั้ง PM2 ให้เริ่มเอง | `pm2 start ecosystem.config.js` → `pm2 save` และตั้งค่าตามหัวข้อ 1 |
 | PM2 restart เองบ่อย | ใช้หน่วยความจำเกิน `max_memory_restart: "512M"` | ดู `pm2 monit` และ `logs\pm2-error.log` ถ้าจำเป็นปรับค่านี้ใน `ecosystem.config.js` |
+
+
+
