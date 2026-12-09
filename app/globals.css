@@ -1,0 +1,39 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-thai), ui-sans-serif, system-ui, sans-serif;
+
+  /* agri palette: leaf green + citrus orange, high contrast for outdoor use */
+  --color-leaf-50: #f0f9f1;
+  --color-leaf-100: #dcf1de;
+  --color-leaf-200: #b9e2bf;
+  --color-leaf-500: #2f9e44;
+  --color-leaf-600: #23833a;
+  --color-leaf-700: #1c6a30;
+  --color-leaf-800: #175428;
+  --color-leaf-900: #0f3b1c;
+  --color-citrus-50: #fff7ed;
+  --color-citrus-100: #ffedd5;
+  --color-citrus-400: #fb923c;
+  --color-citrus-500: #f97316;
+  --color-citrus-600: #ea580c;
+  --color-citrus-700: #c2410c;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  background: var(--color-leaf-50);
+  color: #12261a;
+  overscroll-behavior-y: none;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}

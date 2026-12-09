@@ -1,0 +1,35 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../lib/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// ฐานความรู้โรคและสถานะส้ม (11 คลาส ตรงกับ label ของโมเดล Edge Impulse)
+model Disease {
+  id        Int           @id @default(autoincrement())
+  label     String        @unique
+  nameTh    String
+  category  String // "DISEASE" | "HEALTHY" | "UNKNOWN"
+  severity  String
+  symptoms  String
+  treatment String
+  updatedAt DateTime      @updatedAt
+  scans     ScanHistory[]
+}
+
+/// ประวัติการสแกน
+model ScanHistory {
+  id           String   @id @default(cuid())
+  diseaseLabel String
+  disease      Disease  @relation(fields: [diseaseLabel], references: [label], onUpdate: Cascade, onDelete: Restrict)
+  confidence   Float
+  topResults   Json
+  note         String?
+  createdAt    DateTime @default(now())
+
+  @@index([diseaseLabel])
+  @@index([createdAt])
+}
