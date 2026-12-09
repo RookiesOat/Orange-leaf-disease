@@ -33,18 +33,68 @@ jose (JWT), bcryptjs, lucide-react.
   (read from `Module.get_properties()`) → `Float32Array` of `r*65536 + g*256 + b`.
 - Every `classify()` must `_free(ptr)`, `delete()` each result item, the classification
   vector and `ret` (iOS Safari memory). Read `Module.HEAPU8` *after* `_malloc`.
-- **No realtime loop** (`requestAnimationFrame`) — float32 model overheats phones. Live
-  preview + "สแกนภาพนี้" button only.
-- Uncertain = top label `unknows` or confidence `< 0.70` → yellow warning (`isUncertain`).
+- **No realtime loop** (`requestAnimationFrame`, `setInterval`) — float32 model overheats
+  phones. Two modes only: Manual (default, "สแกนภาพนี้" button) and Auto (see camera rules).
+- `isUncertain(results)` is true when: top label is `unknows`, **top-1 < 0.85**, or the
+  **`unknows` score >= 0.05** anywhere in the results (`CONFIDENCE_THRESHOLD`,
+  `UNKNOWN_MAX_SCORE`). The model is forced to pick a citrus class even for faces/rooms
+  (e.g. a face → `canker_orange` 81.5 %), so keep these strict.
+
+## Pre-screening gatekeeper (`lib/image-gatekeeper.ts`)
+
+- `screenImage(source, { skipColor })` runs on the **same centre square** as the model,
+  **before** `classify()`; a rejected frame never reaches the WASM model.
+  1. Face check — only if `window.FaceDetector` exists (type guard; Shape Detection API is
+     missing in most browsers, so this is a bonus, not the main defence). A detector error
+     never blocks diagnosis.
+  2. HSV colour profile on a 96×96 downsample: leaf green (H 60–165°, S ≥ 18 %, V ≥ 15 %)
+     + citrus orange/yellow (H 18–58°, **S ≥ 60 %, V ≥ 45 %**). If their share is
+     **< 12 %** (`MIN_CITRUS_RATIO`) → `no_citrus_color`. 12 % is deliberately low so
+     powdery-mildew leaves (white patches) and yellowing leaves still pass.
+     The orange band was tightened from S ≥ 42 % / V ≥ 25 % because that matched brown
+     hair and tanned skin (a face got through as `canker_orange` 91.6 %). Don't loosen it
+     without re-testing faces/skin. Known gap: orange-brown wood still passes the colour
+     check and relies on `isUncertain`.
+- Applies to live camera **and** uploads. The "skip colour filter" checkbox (testing grayscale
+  images) bypasses only step 2; face check and `isUncertain` still apply.
+- Change thresholds only in the constants at the top of the file, and update this section.
+
+## Diagnosis display rules (`Scanner`)
+
+- Rejected frames (`person_detected`, `no_citrus_color`) and uncertain results show **only**
+  a warning card: no disease name, top-3 bars, symptoms, treatment or save form, and
+  `reject()` clears any diagnosis already on screen (including one from an earlier auto scan).
+  Messages: `gate.person` for faces; `gate.noCitrus` for no colour match or uncertain.
+- Only accepted diagnoses can be saved (`save()` refuses while `rejection` is set).
+- Auto mode shows the warning softly (`gate.autoHint`) and keeps scanning; the typed note is kept.
 
 ## Mobile / camera rules
 
-- `getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false })` — `ideal`, never `exact`.
+- Initial camera: `getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false })`
+  — `ideal`, never `exact` for `facingMode`.
 - `<video autoPlay playsInline muted>` — all three, or iOS goes fullscreen.
 - Always keep the `<input type="file" accept="image/*">` fallback (camera needs HTTPS).
 - Use `min-h-[100dvh]`, not `100vh`; controls sit in the bottom thumb zone above `BottomNav`.
 - With `cacheComponents`, hidden routes stay mounted in `<Activity>` and effects are
   cleaned up — the camera stream must stop in effect cleanup (it does in `Scanner`).
+- **Switch camera** (`Scanner` → `switchCamera` / `openStream`):
+  - Button shown only when the camera is on and `enumerateDevices()` (called *after*
+    permission is granted, so ids/labels are complete) reports ≥ 2 `videoinput` devices.
+  - Touch devices (`(pointer: coarse)`): toggle `facingMode` `{ ideal: "environment" }` ↔
+    `{ ideal: "user" }`. Desktops: cycle `deviceId: { exact }` through the webcams; on
+    `OverconstrainedError` (unplugged) retry without the deviceId.
+  - `openStream` always calls `track.stop()` on every old track **before** opening the
+    new stream (phones refuse a second camera otherwise). Keep that order.
+  - Front camera (track `facingMode === "user"`) is mirrored in the preview only
+    (`-scale-x-100`); the classifier always gets the raw frame.
+- **Scan modes**: Manual (default) or Auto.
+  - Auto runs only while the camera is on: a sequential `setTimeout` loop that schedules the
+    next scan `AUTO_SCAN_DELAY_MS` (1200 ms) *after* the previous `classify()` resolves —
+    calls never overlap. Never `requestAnimationFrame` or `setInterval`.
+  - The loop effect's cleanup clears the timer when the camera turns off, the mode returns
+    to Manual, a save is in progress, or the route is hidden (Activity).
+  - Auto keeps the last result and the typed note between scans; the save state resets only
+    when the top label changes. `model.notReady` / `model.busy` errors are skipped silently.
 
 ## Users & auth (Guest / User / Admin)
 
@@ -104,7 +154,8 @@ components/
   Scanner, HistoryView, LoginView, DiseaseLibrary, PageHeader (TH|EN + account chip),
   LocalizedHeader, BottomNav (Admin item only for ADMIN), StatsSummary, TreatmentText, OpenHashTarget
 lib/
-  edge-impulse.ts       WASM classifier singleton
+  edge-impulse.ts       WASM classifier singleton, isUncertain (85 % / unknows 5 %)
+  image-gatekeeper.ts   Pre-screening (FaceDetector + HSV colour) before classify
   auth.ts               JWT session, bcrypt, requireUser/requireAdmin (server-only)
   i18n.ts               TH/EN dictionary, translate, diseaseText, formatDate
   fetcher.ts            api() client helper → throws ApiError(code)
@@ -158,11 +209,25 @@ npx next typegen        # regenerate RouteContext types after adding routes (tsc
   one-click buttons on `/login`. Test all three levels (guest, user, admin) after auth changes.
 - Remove any test users/scans you create (admin API or UI) before finishing.
 - The live camera only works over HTTPS or on localhost; over plain HTTP use the upload button.
+- The in-app browser has no real camera: test camera switching / auto scan by stubbing
+  `navigator.mediaDevices.getUserMedia` + `enumerateDevices` with a `canvas.captureStream()`
+  track (override `getSettings()` to report `deviceId`/`facingMode`), and count
+  `Module.run_classifier` calls to check the auto-scan gap (~1.2 s) and that the loop stops
+  on Manual, camera off and route change.
+- Gatekeeper regression set (upload synthetic images via the file input): face with brown
+  hair, tanned skin and a plain wall must be rejected **without** running the model; green
+  leaf, powdery-mildew leaf, yellow leaf, bright/shaded orange and pale tangerine must
+  still be diagnosed; a grayscale leaf is rejected unless "skip colour filter" is ticked.
 
 ## Known limitations
 
 - Language is stored in `localStorage`, so pages render in Thai on the server and switch to
   the saved language after hydration (brief flash). Moving the choice to a cookie would
   fix it, but reading it on the server must not break the `cacheComponents` static shell.
-- Not yet verified on a real phone: live camera, and login over plain HTTP via the laptop's LAN IP.
+- Not yet verified on a real phone: live camera, front/back switching and front-camera
+  mirroring, auto scan heat/battery, and login over plain HTTP via the laptop's LAN IP.
+- Gatekeeper thresholds were tuned on synthetic images only. Real light, shadow and skin
+  tones may need re-tuning: a very dark orange can fail V ≥ 45 %, and orange-brown wood
+  passes the colour check (only `isUncertain` stops it). `FaceDetector` is unavailable in
+  most browsers, so the colour check is the main person filter.
 

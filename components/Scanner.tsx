@@ -10,11 +10,17 @@ import {
   ImageUp,
   Loader2,
   LogIn,
+  Hand,
   RotateCcw,
   Save,
   ScanLine,
+  ScanSearch,
+  SwitchCamera,
+  UserX,
+  Timer,
 } from "lucide-react";
 import { getClassifier, isUncertain, type ClassifyOutput } from "@/lib/edge-impulse";
+import { screenImage, type GateReason } from "@/lib/image-gatekeeper";
 import type { DiseaseDTO } from "@/lib/types";
 import { api } from "@/lib/fetcher";
 import { categoryText, diseaseText, type MessageKey } from "@/lib/i18n";
@@ -26,6 +32,14 @@ import { useAuth } from "@/components/providers/AuthProvider";
 
 type ModelState = "loading" | "ready" | "error";
 type SaveState = "idle" | "saving" | "saved" | "error";
+type Facing = "environment" | "user";
+type ScanMode = "manual" | "auto";
+/** Why a frame was not diagnosed: gatekeeper reasons, or the model result was uncertain. */
+type Rejection = GateReason | "uncertain";
+
+/** Delay between auto scans, counted from when the previous classify() finished. */
+const AUTO_SCAN_DELAY_MS = 1200;
+
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export default function Scanner() {
@@ -52,6 +66,13 @@ export default function Scanner() {
   const [note, setNote] = useState("");
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [facing, setFacing] = useState<Facing>("environment"); // requested facingMode (mobile)
+  const [activeFacing, setActiveFacing] = useState<Facing | null>(null); // reported by the track
+  const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
+  const [activeDeviceId, setActiveDeviceId] = useState<string | null>(null);
+  const [scanMode, setScanMode] = useState<ScanMode>("manual");
+  const [rejection, setRejection] = useState<Rejection | null>(null);
+  const [skipColor, setSkipColor] = useState(false); // testing: bypass the colour gate
 
   const diseaseCache = useRef(new Map<string, DiseaseDTO>());
 
@@ -89,6 +110,7 @@ export default function Scanner() {
   }, [imageUrl]);
 
   const resetResult = () => {
+    setRejection(null);
     setOutput(null);
     setDisease(null);
     setDiseaseError(null);
@@ -99,6 +121,53 @@ export default function Scanner() {
     setSaveError(null);
   };
 
+  const cameraErrorKey = (e: unknown): MessageKey => {
+    const name = e instanceof DOMException ? e.name : "";
+    return name === "NotAllowedError"
+      ? "scan.cameraDenied"
+      : name === "NotFoundError" || name === "OverconstrainedError"
+        ? "scan.cameraNotFound"
+        : "scan.cameraFailed";
+  };
+
+  /**
+   * Stop the current stream's tracks, then open a new one. Old tracks are always stopped
+   * first: phones often refuse to open a second camera while one is still running.
+   */
+  const openStream = async (video: MediaTrackConstraints) => {
+    streamRef.current?.getTracks().forEach((tr) => tr.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+    } catch (e) {
+      // A webcam picked by deviceId may have been unplugged: retry as a preference.
+      if (!(e instanceof DOMException && e.name === "OverconstrainedError" && video.deviceId)) throw e;
+      const { deviceId, ...rest } = video;
+      void deviceId;
+      stream = await navigator.mediaDevices.getUserMedia({ video: rest, audio: false });
+    }
+    streamRef.current = stream;
+
+    const settings = stream.getVideoTracks()[0]?.getSettings() ?? {};
+    setActiveDeviceId(settings.deviceId ?? null);
+    setActiveFacing(settings.facingMode === "user" || settings.facingMode === "environment" ? settings.facingMode : null);
+
+    // Device labels/ids are only complete after permission is granted, so enumerate now.
+    navigator.mediaDevices
+      .enumerateDevices()
+      .then((list) => setCameras(list.filter((d) => d.kind === "videoinput" && d.deviceId)))
+      .catch(() => setCameras([]));
+
+    const el = videoRef.current;
+    if (el) {
+      el.srcObject = stream;
+      await el.play().catch(() => {});
+    }
+  };
+
   const startCamera = async () => {
     setCameraError(null);
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -107,28 +176,38 @@ export default function Scanner() {
     }
     setCameraStarting(true);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" } },
-        audio: false,
-      });
-      streamRef.current = stream;
+      await openStream({ facingMode: { ideal: facing } });
       setImageUrl(null);
       resetResult();
       setCameraOn(true);
-      const video = videoRef.current;
-      if (video) {
-        video.srcObject = stream;
-        await video.play().catch(() => {});
+    } catch (e) {
+      setCameraError(cameraErrorKey(e));
+    } finally {
+      setCameraStarting(false);
+    }
+  };
+
+  // Phones/tablets: toggle front/back via facingMode. Desktops: cycle through webcams by deviceId.
+  const isTouchDevice = () => typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
+
+  const switchCamera = async () => {
+    if (cameraStarting) return;
+    setCameraError(null);
+    setCameraStarting(true);
+    try {
+      if (isTouchDevice()) {
+        const current = activeFacing ?? facing;
+        const next: Facing = current === "environment" ? "user" : "environment";
+        setFacing(next);
+        await openStream({ facingMode: { ideal: next } });
+      } else {
+        const idx = cameras.findIndex((c) => c.deviceId === activeDeviceId);
+        const next = cameras[(idx + 1) % cameras.length];
+        await openStream(next ? { deviceId: { exact: next.deviceId } } : { facingMode: { ideal: facing } });
       }
     } catch (e) {
-      const name = e instanceof DOMException ? e.name : "";
-      setCameraError(
-        name === "NotAllowedError"
-          ? "scan.cameraDenied"
-          : name === "NotFoundError"
-            ? "scan.cameraNotFound"
-            : "scan.cameraFailed",
-      );
+      setCameraOn(false);
+      setCameraError(cameraErrorKey(e));
     } finally {
       setCameraStarting(false);
     }
@@ -149,9 +228,24 @@ export default function Scanner() {
     }
   };
 
-  const runScan = async (source: HTMLVideoElement | HTMLImageElement) => {
-    resetResult();
-    setScanning(true);
+  /** Drop any diagnosis on screen (incl. one left from an earlier auto scan) and show why. */
+  const reject = (reason: Rejection) => {
+    setOutput(null);
+    setDisease(null);
+    setDiseaseError(null);
+    setSaveState("idle");
+    setSaveError(null);
+    setRejection(reason);
+  };
+
+  const runScan = async (source: HTMLVideoElement | HTMLImageElement, opts: { auto?: boolean } = {}) => {
+    if (opts.auto) {
+      // Auto mode keeps the previous result (and the note being typed) until a new one arrives.
+      setScanError(null);
+    } else {
+      resetResult();
+      setScanning(true);
+    }
     try {
       // Keep a still of what was scanned (camera) so the user sees what was classified.
       if (source instanceof HTMLVideoElement && source.videoWidth) {
@@ -171,16 +265,60 @@ export default function Scanner() {
         );
         setSnapshot(c.toDataURL("image/jpeg", 0.8));
       }
+      // 1) Gatekeeper on the same centre square, before the WASM model runs.
+      const gate = await screenImage(source, { skipColor });
+      if (!gate.valid) {
+        reject(gate.reason);
+        return;
+      }
+      // 2) Model, then the strict confidence rule (85 % top-1, unknows < 5 %).
       const out = await getClassifier().classify(source);
-      setOutput(out);
+      if (isUncertain(out.results)) {
+        reject("uncertain");
+        return;
+      }
+      setRejection(null);
       const top = out.results[0];
+      if (opts.auto && top?.label !== output?.results[0]?.label) {
+        // A different diagnosis: the previous "saved" state no longer applies.
+        setSaveState("idle");
+        setSaveError(null);
+        setDiseaseError(null);
+      }
+      setOutput(out);
       if (top) void loadDisease(top.label);
     } catch (e) {
-      setScanError(errText(e) || "scan.failed");
+      const msg = errText(e);
+      // Frames without data yet or overlapping calls are expected in auto mode; skip quietly.
+      if (!(opts.auto && (msg === "model.notReady" || msg === "model.busy"))) setScanError(msg || "scan.failed");
     } finally {
-      setScanning(false);
+      if (!opts.auto) setScanning(false);
     }
   };
+
+  // Auto mode: sequential setTimeout loop (never requestAnimationFrame). The next scan is
+  // scheduled only after the previous classify() has finished, so calls never overlap.
+  const runScanRef = useRef(runScan);
+  useEffect(() => {
+    runScanRef.current = runScan;
+  });
+
+  useEffect(() => {
+    if (scanMode !== "auto" || !cameraOn || modelState !== "ready" || saveState === "saving") return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      const video = videoRef.current;
+      if (video && video.readyState >= 2) await runScanRef.current(video, { auto: true });
+      if (!cancelled) timer = setTimeout(tick, AUTO_SCAN_DELAY_MS);
+    };
+    timer = setTimeout(tick, AUTO_SCAN_DELAY_MS);
+    // Runs on camera off, switching back to manual, saving, and route hide/unmount (Activity).
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [scanMode, cameraOn, modelState, saveState]);
 
   const onPickFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -196,7 +334,7 @@ export default function Scanner() {
   };
 
   const save = async () => {
-    if (!output?.results[0]) return;
+    if (!output?.results[0] || rejection) return; // only accepted diagnoses can be saved
     setSaveState("saving");
     setSaveError(null);
     try {
@@ -217,11 +355,21 @@ export default function Scanner() {
     }
   };
 
-  const top = output?.results[0];
-  const uncertain = output ? isUncertain(top) : false;
+  const top = output?.results[0]; // only set for frames that passed the gate and the confidence rule
   const category = disease ? asCategory(disease.category) : null;
   const text = disease ? diseaseText(disease, lang) : null;
   const hasPreview = cameraOn || !!imageUrl;
+  const autoActive = scanMode === "auto" && cameraOn;
+  const canSwitchCamera = cameraOn && cameras.length > 1;
+  const cameraName =
+    activeFacing === "user"
+      ? t("scan.cameraFront")
+      : activeFacing === "environment"
+        ? t("scan.cameraBack")
+        : t("scan.cameraN", {
+            n: Math.max(1, cameras.findIndex((c) => c.deviceId === activeDeviceId) + 1),
+            total: cameras.length || 1,
+          });
 
   return (
     <div className="flex flex-1 flex-col">
@@ -238,7 +386,9 @@ export default function Scanner() {
             autoPlay
             playsInline
             muted
-            className={`absolute inset-0 h-full w-full object-cover ${cameraOn ? "" : "hidden"}`}
+            className={`absolute inset-0 h-full w-full object-cover ${cameraOn ? "" : "hidden"} ${
+              activeFacing === "user" ? "-scale-x-100" : ""
+            }`}
           />
           {imageUrl && !cameraOn && (
             // eslint-disable-next-line @next/next/no-img-element
@@ -281,15 +431,39 @@ export default function Scanner() {
           )}
 
           {cameraOn && (
-            <button
-              type="button"
-              onClick={stopCamera}
-              className="absolute right-3 top-3 flex items-center gap-1 rounded-full bg-black/60 px-3 py-2 text-sm font-medium text-white"
-            >
-              <CameraOff className="h-4 w-4" /> {t("scan.closeCamera")}
-            </button>
+            <div className="absolute right-3 top-3 flex gap-2">
+              {canSwitchCamera && (
+                <button
+                  type="button"
+                  onClick={switchCamera}
+                  disabled={cameraStarting}
+                  aria-label={`${t("scan.switchCamera")} (${cameraName})`}
+                  title={`${t("scan.switchCamera")} (${cameraName})`}
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-black/60 text-white disabled:opacity-60"
+                >
+                  {cameraStarting ? <Loader2 className="h-4 w-4 animate-spin" /> : <SwitchCamera className="h-4 w-4" />}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={stopCamera}
+                className="flex h-9 items-center gap-1 rounded-full bg-black/60 px-3 text-sm font-medium text-white"
+              >
+                <CameraOff className="h-4 w-4" /> {t("scan.closeCamera")}
+              </button>
+            </div>
           )}
         </div>
+
+        <label className="mt-2 flex items-center justify-end gap-2 text-xs text-zinc-600">
+          <input
+            type="checkbox"
+            checked={skipColor}
+            onChange={(e) => setSkipColor(e.target.checked)}
+            className="h-4 w-4 accent-leaf-600"
+          />
+          {t("gate.skipColor")}
+        </label>
 
         {(cameraError || modelError) && (
           <p className="mt-3 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800 ring-1 ring-red-200">
@@ -304,14 +478,20 @@ export default function Scanner() {
           <p className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800 ring-1 ring-red-200">{tErr(scanError)}</p>
         )}
 
+        {rejection && !output && (
+          <RejectionCard
+            reason={rejection}
+            snapshot={snapshot}
+            auto={autoActive}
+            title={t("gate.title")}
+            message={t(rejection === "person_detected" ? "gate.person" : "gate.noCitrus")}
+            autoHint={t("gate.autoHint")}
+            snapshotAlt={t("scan.scannedImage")}
+          />
+        )}
+
         {output && top && (
           <div className="overflow-hidden rounded-3xl bg-white shadow-md ring-1 ring-leaf-100">
-            {uncertain && (
-              <div className="flex gap-3 border-b border-amber-200 bg-amber-50 px-4 py-3 text-amber-900">
-                <AlertTriangle className="mt-0.5 h-6 w-6 shrink-0 text-amber-500" />
-                <p className="font-medium">{t("scan.uncertain")}</p>
-              </div>
-            )}
 
             <div className="flex gap-4 p-4">
               {snapshot && (
@@ -347,7 +527,7 @@ export default function Scanner() {
                   <div className="h-2.5 overflow-hidden rounded-full bg-zinc-100">
                     <div
                       className={`h-full rounded-full ${
-                        i === 0 ? (uncertain ? "bg-amber-400" : "bg-leaf-500") : "bg-citrus-400/70"
+                        i === 0 ? "bg-leaf-500" : "bg-citrus-400/70"
                       }`}
                       style={{ width: `${Math.max(r.value * 100, 1)}%` }}
                     />
@@ -362,7 +542,7 @@ export default function Scanner() {
               </p>
             )}
 
-            {disease && text && !uncertain && (
+            {disease && text && (
               <div className="space-y-3 border-t border-leaf-100 bg-leaf-50/60 p-4">
                 <div>
                   <h3 className="mb-1 font-bold text-leaf-800">{t("disease.symptoms")}</h3>
@@ -440,17 +620,49 @@ export default function Scanner() {
       {/* Thumb-zone controls */}
       <section className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 mt-4 bg-gradient-to-t from-leaf-50 via-leaf-50 to-leaf-50/0 px-4 pb-3 pt-6">
         <input ref={fileInputRef} type="file" accept="image/*" onChange={onPickFile} className="hidden" />
+
+        {/* Scan mode: manual (default) or auto */}
+        <div role="radiogroup" aria-label={t("scan.modeLabel")} className="mb-2 grid grid-cols-2 gap-1 rounded-2xl bg-white p-1 shadow-sm ring-1 ring-leaf-200">
+          {(
+            [
+              ["manual", "scan.modeManual", Hand],
+              ["auto", "scan.modeAuto", Timer],
+            ] as const
+          ).map(([mode, label, Icon]) => (
+            <button
+              key={mode}
+              type="button"
+              role="radio"
+              aria-checked={scanMode === mode}
+              onClick={() => setScanMode(mode)}
+              className={`flex h-9 items-center justify-center gap-1.5 rounded-xl text-sm font-semibold transition-colors ${
+                scanMode === mode ? "bg-leaf-700 text-white" : "text-zinc-600"
+              }`}
+            >
+              <Icon className="h-4 w-4" /> {t(label)}
+            </button>
+          ))}
+        </div>
+        {scanMode === "auto" && !cameraOn && <p className="mb-2 text-center text-xs text-zinc-600">{t("scan.autoHint")}</p>}
+
         {cameraOn ? (
           <div className="grid grid-cols-[1fr_auto] gap-3">
-            <button
-              type="button"
-              onClick={() => videoRef.current && runScan(videoRef.current)}
-              disabled={scanning || modelState !== "ready"}
-              className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-leaf-600 text-lg font-bold text-white shadow-lg active:bg-leaf-700 disabled:opacity-60"
-            >
-              {scanning ? <Loader2 className="h-6 w-6 animate-spin" /> : <ScanLine className="h-6 w-6" />}
-              {t("scan.scanThis")}
-            </button>
+            {autoActive ? (
+              <div className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-leaf-100 text-base font-bold text-leaf-800 ring-1 ring-leaf-200">
+                <Timer className="h-5 w-5 animate-pulse" />
+                {saveState === "saving" ? t("scan.autoPausedSaving") : t("scan.autoScanning")}
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => videoRef.current && runScan(videoRef.current)}
+                disabled={scanning || modelState !== "ready"}
+                className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-leaf-600 text-lg font-bold text-white shadow-lg active:bg-leaf-700 disabled:opacity-60"
+              >
+                {scanning ? <Loader2 className="h-6 w-6 animate-spin" /> : <ScanLine className="h-6 w-6" />}
+                {t("scan.scanThis")}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
@@ -493,6 +705,43 @@ export default function Scanner() {
           </div>
         )}
       </section>
+    </div>
+  );
+}
+
+function RejectionCard(props: {
+  reason: Rejection;
+  snapshot: string | null;
+  auto: boolean;
+  title: string;
+  message: string;
+  autoHint: string;
+  snapshotAlt: string;
+}) {
+  const Icon = props.reason === "person_detected" ? UserX : ScanSearch;
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className={`flex gap-3 rounded-3xl p-4 ring-1 ${
+        props.auto ? "bg-white/80 text-zinc-800 ring-amber-200" : "bg-amber-50 text-amber-950 ring-amber-200 shadow-sm"
+      }`}
+    >
+      {props.snapshot ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={props.snapshot} alt={props.snapshotAlt} className="h-16 w-16 shrink-0 rounded-2xl object-cover opacity-80" />
+      ) : (
+        <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-amber-100 text-amber-600">
+          <Icon className="h-6 w-6" />
+        </span>
+      )}
+      <div className="min-w-0">
+        <p className="flex items-center gap-1.5 font-bold">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" /> {props.title}
+        </p>
+        <p className="mt-1 text-sm leading-relaxed">{props.message}</p>
+        {props.auto && <p className="mt-1 text-xs text-zinc-500">{props.autoHint}</p>}
+      </div>
     </div>
   );
 }

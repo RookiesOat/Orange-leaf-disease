@@ -215,9 +215,20 @@ export function getClassifier(): EdgeImpulseClassifier {
   return instance;
 }
 
-export const CONFIDENCE_THRESHOLD = 0.7;
+/** Top-1 confidence must be at least this to show a diagnosis. */
+export const CONFIDENCE_THRESHOLD = 0.85;
+/** If the "unknows" class scores this much or more, the frame is treated as unclear. */
+export const UNKNOWN_MAX_SCORE = 0.05;
 export const UNKNOWN_LABEL = "unknows";
 
-export function isUncertain(top: ClassificationResult | undefined) {
-  return !top || top.label === UNKNOWN_LABEL || top.value < CONFIDENCE_THRESHOLD;
+/**
+ * True when the result must NOT be shown as a diagnosis: no result, top label is
+ * "unknows", top-1 < 85 %, or the "unknows" score is >= 5 % anywhere in the results.
+ * The model is forced to pick a citrus class even for faces/rooms, so be strict.
+ */
+export function isUncertain(results: ClassificationResult[]) {
+  const top = results[0];
+  if (!top || top.label === UNKNOWN_LABEL || top.value < CONFIDENCE_THRESHOLD) return true;
+  const unknown = results.find((r) => r.label === UNKNOWN_LABEL);
+  return (unknown?.value ?? 0) >= UNKNOWN_MAX_SCORE;
 }
