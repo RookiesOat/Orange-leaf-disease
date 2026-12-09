@@ -1,17 +1,21 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
 import { jsonError, serverError } from "@/lib/api";
-import { Prisma } from "@/lib/generated/prisma/client";
 
-export async function DELETE(_req: NextRequest, ctx: RouteContext<"/api/scans/[id]">) {
+// Members delete their own scans; admins may delete any scan.
+export async function DELETE(req: NextRequest, ctx: RouteContext<"/api/scans/[id]">) {
   const { id } = await ctx.params;
   try {
-    await prisma.scanHistory.delete({ where: { id } });
+    const { user, error } = await requireUser(req);
+    if (error) return error;
+
+    const { count } = await prisma.scanHistory.deleteMany({
+      where: user.role === "ADMIN" ? { id } : { id, userId: user.id },
+    });
+    if (count === 0) return jsonError("notFound", 404);
     return NextResponse.json({ ok: true });
   } catch (err) {
-    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025") {
-      return jsonError("ไม่พบรายการนี้", 404);
-    }
     return serverError(err);
   }
 }

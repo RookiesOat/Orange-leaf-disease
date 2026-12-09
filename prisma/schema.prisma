@@ -7,17 +7,40 @@ datasource db {
   provider = "postgresql"
 }
 
+enum Role {
+  USER
+  ADMIN
+}
+
+/// สมาชิก (เกษตรกร / ผู้ดูแลระบบ)
+model User {
+  id           String        @id @default(cuid())
+  username     String        @unique
+  passwordHash String
+  fullName     String
+  farmName     String?
+  role         Role          @default(USER)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  scans        ScanHistory[]
+}
+
 /// ฐานความรู้โรคและสถานะส้ม (11 คลาส ตรงกับ label ของโมเดล Edge Impulse)
 model Disease {
-  id        Int           @id @default(autoincrement())
-  label     String        @unique
-  nameTh    String
-  category  String // "DISEASE" | "HEALTHY" | "UNKNOWN"
-  severity  String
-  symptoms  String
-  treatment String
-  updatedAt DateTime      @updatedAt
-  scans     ScanHistory[]
+  id          Int           @id @default(autoincrement())
+  label       String        @unique
+  nameTh      String
+  nameEn      String        @default("")
+  category    String // "DISEASE" | "HEALTHY" | "UNKNOWN"
+  categoryEn  String        @default("")
+  severity    String
+  severityEn  String        @default("")
+  symptoms    String
+  symptomsEn  String        @default("")
+  treatment   String
+  treatmentEn String        @default("")
+  updatedAt   DateTime      @updatedAt
+  scans       ScanHistory[]
 }
 
 /// ประวัติการสแกน
@@ -25,6 +48,8 @@ model ScanHistory {
   id           String   @id @default(cuid())
   diseaseLabel String
   disease      Disease  @relation(fields: [diseaseLabel], references: [label], onUpdate: Cascade, onDelete: Restrict)
+  userId       String?
+  user         User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
   confidence   Float
   topResults   Json
   note         String?
@@ -32,4 +57,5 @@ model ScanHistory {
 
   @@index([diseaseLabel])
   @@index([createdAt])
+  @@index([userId, createdAt])
 }

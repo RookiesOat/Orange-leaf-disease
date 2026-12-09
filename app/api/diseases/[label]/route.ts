@@ -7,7 +7,7 @@ export async function GET(_req: NextRequest, ctx: RouteContext<"/api/diseases/[l
   try {
     const { label } = await ctx.params;
     const disease = await prisma.disease.findUnique({ where: { label: decodeURIComponent(label) } });
-    if (!disease) return jsonError("ไม่พบข้อมูลโรคนี้", 404);
+    if (!disease) return jsonError("disease.notFound", 404);
     return NextResponse.json(disease);
   } catch (err) {
     return serverError(err);

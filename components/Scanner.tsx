@@ -9,19 +9,29 @@ import {
   CheckCircle2,
   ImageUp,
   Loader2,
+  LogIn,
   RotateCcw,
   Save,
   ScanLine,
 } from "lucide-react";
 import { getClassifier, isUncertain, type ClassifyOutput } from "@/lib/edge-impulse";
 import type { DiseaseDTO } from "@/lib/types";
-import { asCategory, categoryBadge, categoryLabel, pct, severityBadge } from "@/lib/ui";
+import { api } from "@/lib/fetcher";
+import { categoryText, diseaseText, type MessageKey } from "@/lib/i18n";
+import { asCategory, categoryBadge, inputClass, pct, severityBadge } from "@/lib/ui";
+import PageHeader from "@/components/PageHeader";
 import TreatmentText from "@/components/TreatmentText";
+import { useI18n } from "@/components/providers/LanguageProvider";
+import { useAuth } from "@/components/providers/AuthProvider";
 
 type ModelState = "loading" | "ready" | "error";
 type SaveState = "idle" | "saving" | "saved" | "error";
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export default function Scanner() {
+  const { t, tErr, lang } = useI18n();
+  const { user, loading: authLoading } = useAuth();
+
   const videoRef = useRef<HTMLVideoElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -31,11 +41,11 @@ export default function Scanner() {
   const [modelError, setModelError] = useState<string | null>(null);
   const [cameraOn, setCameraOn] = useState(false);
   const [cameraStarting, setCameraStarting] = useState(false);
-  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraError, setCameraError] = useState<MessageKey | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
-  const [scanError, setScanError] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null); // error code or message
   const [output, setOutput] = useState<ClassifyOutput | null>(null);
   const [disease, setDisease] = useState<DiseaseDTO | null>(null);
   const [diseaseError, setDiseaseError] = useState<string | null>(null);
@@ -62,7 +72,7 @@ export default function Scanner() {
   }, []);
 
   const stopCamera = useCallback(() => {
-    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current?.getTracks().forEach((tr) => tr.stop());
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
     setCameraOn(false);
@@ -92,11 +102,7 @@ export default function Scanner() {
   const startCamera = async () => {
     setCameraError(null);
     if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError(
-        window.isSecureContext
-          ? "เบราว์เซอร์นี้ไม่รองรับกล้องสด กรุณาใช้ปุ่ม “ถ่าย/เลือกรูป” แทน"
-          : "กล้องสดใช้ได้เฉพาะเว็บที่เปิดผ่าน HTTPS กรุณาใช้ปุ่ม “ถ่าย/เลือกรูป” แทน",
-      );
+      setCameraError(window.isSecureContext ? "scan.cameraUnsupported" : "scan.cameraInsecure");
       return;
     }
     setCameraStarting(true);
@@ -118,10 +124,10 @@ export default function Scanner() {
       const name = e instanceof DOMException ? e.name : "";
       setCameraError(
         name === "NotAllowedError"
-          ? "ไม่ได้รับอนุญาตให้ใช้กล้อง กรุณาอนุญาตในการตั้งค่าเบราว์เซอร์ หรือใช้ปุ่ม “ถ่าย/เลือกรูป”"
+          ? "scan.cameraDenied"
           : name === "NotFoundError"
-            ? "ไม่พบกล้องบนอุปกรณ์นี้"
-            : "เปิดกล้องไม่สำเร็จ กรุณาลองใหม่ หรือใช้ปุ่ม “ถ่าย/เลือกรูป”",
+            ? "scan.cameraNotFound"
+            : "scan.cameraFailed",
       );
     } finally {
       setCameraStarting(false);
@@ -135,13 +141,11 @@ export default function Scanner() {
       return;
     }
     try {
-      const res = await fetch(`/api/diseases/${encodeURIComponent(label)}`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error ?? "โหลดข้อมูลโรคไม่สำเร็จ");
+      const data = await api<DiseaseDTO>(`/api/diseases/${encodeURIComponent(label)}`);
       diseaseCache.current.set(label, data);
       setDisease(data);
     } catch (e) {
-      setDiseaseError(e instanceof Error ? e.message : "โหลดข้อมูลโรคไม่สำเร็จ");
+      setDiseaseError(errText(e));
     }
   };
 
@@ -172,7 +176,7 @@ export default function Scanner() {
       const top = out.results[0];
       if (top) void loadDisease(top.label);
     } catch (e) {
-      setScanError(e instanceof Error ? e.message : "สแกนไม่สำเร็จ");
+      setScanError(errText(e) || "scan.failed");
     } finally {
       setScanning(false);
     }
@@ -197,44 +201,34 @@ export default function Scanner() {
     setSaveError(null);
     try {
       const top = output.results[0];
-      const res = await fetch("/api/scans", {
+      await api("/api/scans", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+        json: {
           diseaseLabel: top.label,
           confidence: top.value,
           topResults: output.results.slice(0, 3),
           note: note.trim() || undefined,
-        }),
+        },
       });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) throw new Error(data?.error ?? "บันทึกไม่สำเร็จ");
       setSaveState("saved");
     } catch (e) {
       setSaveState("error");
-      setSaveError(e instanceof Error ? e.message : "บันทึกไม่สำเร็จ");
+      setSaveError(errText(e));
     }
   };
 
   const top = output?.results[0];
   const uncertain = output ? isUncertain(top) : false;
   const category = disease ? asCategory(disease.category) : null;
+  const text = disease ? diseaseText(disease, lang) : null;
   const hasPreview = cameraOn || !!imageUrl;
 
   return (
     <div className="flex flex-1 flex-col">
-      {/* Header */}
-      <header className="pt-safe bg-leaf-700 text-white">
-        <div className="flex items-center justify-between px-5 pb-4 pt-4">
-          <div>
-            <h1 className="text-2xl font-bold">
-              ส้ม<span className="text-citrus-400">ดี</span>
-            </h1>
-            <p className="text-sm text-leaf-100">ตรวจโรคใบและผลส้มด้วย AI</p>
-          </div>
-          <ModelBadge state={modelState} />
-        </div>
-      </header>
+      <PageHeader
+        title={lang === "th" ? <>ส้ม<span className="text-citrus-400">ดี</span></> : <>Som<span className="text-citrus-400">Dee</span></>}
+        subtitle={t("app.tagline")}
+      />
 
       {/* Preview */}
       <section className="px-4 pt-4">
@@ -251,7 +245,7 @@ export default function Scanner() {
             <img
               ref={imgRef}
               src={imageUrl}
-              alt="ภาพที่เลือก"
+              alt={t("scan.selectedImage")}
               onLoad={onImageLoaded}
               className="absolute inset-0 h-full w-full object-cover"
             />
@@ -260,25 +254,29 @@ export default function Scanner() {
           {!hasPreview && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-8 text-center text-leaf-100">
               <ScanLine className="h-16 w-16 text-citrus-400" strokeWidth={1.5} />
-              <p className="text-lg font-semibold text-white">เปิดกล้องหรือเลือกรูปใบ/ผลส้ม</p>
-              <p className="text-sm">วางใบหรือผลส้มให้อยู่กลางกรอบ ในที่ที่มีแสงสว่างเพียงพอ</p>
+              <p className="text-lg font-semibold text-white">{t("scan.emptyTitle")}</p>
+              <p className="text-sm">{t("scan.emptyHint")}</p>
             </div>
           )}
 
           {/* Aim frame: the model sees the centre square of the image */}
           {hasPreview && (
             <div className="pointer-events-none absolute inset-[10%]">
-              <Corner className="left-0 top-0 border-l-4 border-t-4 rounded-tl-2xl" />
-              <Corner className="right-0 top-0 border-r-4 border-t-4 rounded-tr-2xl" />
-              <Corner className="bottom-0 left-0 border-b-4 border-l-4 rounded-bl-2xl" />
-              <Corner className="bottom-0 right-0 border-b-4 border-r-4 rounded-br-2xl" />
+              <Corner className="left-0 top-0 rounded-tl-2xl border-l-4 border-t-4" />
+              <Corner className="right-0 top-0 rounded-tr-2xl border-r-4 border-t-4" />
+              <Corner className="bottom-0 left-0 rounded-bl-2xl border-b-4 border-l-4" />
+              <Corner className="bottom-0 right-0 rounded-br-2xl border-b-4 border-r-4" />
             </div>
           )}
+
+          <div className="absolute left-3 top-3">
+            <ModelBadge state={modelState} label={t(`model.${modelState}`)} />
+          </div>
 
           {scanning && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/50 text-white">
               <Loader2 className="h-10 w-10 animate-spin" />
-              <span className="font-semibold">กำลังวิเคราะห์ภาพ…</span>
+              <span className="font-semibold">{t("scan.analyzing")}</span>
             </div>
           )}
 
@@ -288,14 +286,14 @@ export default function Scanner() {
               onClick={stopCamera}
               className="absolute right-3 top-3 flex items-center gap-1 rounded-full bg-black/60 px-3 py-2 text-sm font-medium text-white"
             >
-              <CameraOff className="h-4 w-4" /> ปิดกล้อง
+              <CameraOff className="h-4 w-4" /> {t("scan.closeCamera")}
             </button>
           )}
         </div>
 
         {(cameraError || modelError) && (
           <p className="mt-3 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800 ring-1 ring-red-200">
-            {cameraError ?? `โหลดโมเดลไม่สำเร็จ: ${modelError}`}
+            {cameraError ? t(cameraError) : t("model.loadFailed", { msg: modelError ?? "" })}
           </p>
         )}
       </section>
@@ -303,9 +301,7 @@ export default function Scanner() {
       {/* Results */}
       <section className="flex flex-col gap-4 px-4 pt-4">
         {scanError && (
-          <p className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800 ring-1 ring-red-200">
-            {scanError}
-          </p>
+          <p className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800 ring-1 ring-red-200">{tErr(scanError)}</p>
         )}
 
         {output && top && (
@@ -313,31 +309,27 @@ export default function Scanner() {
             {uncertain && (
               <div className="flex gap-3 border-b border-amber-200 bg-amber-50 px-4 py-3 text-amber-900">
                 <AlertTriangle className="mt-0.5 h-6 w-6 shrink-0 text-amber-500" />
-                <p className="font-medium">
-                  ภาพไม่ชัดเจนหรือไม่ใช่ใบ/ผลส้ม กรุณาขยับเข้าใกล้เป้าหมายแล้วลองใหม่
-                </p>
+                <p className="font-medium">{t("scan.uncertain")}</p>
               </div>
             )}
 
             <div className="flex gap-4 p-4">
               {snapshot && (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={snapshot} alt="ภาพที่สแกน" className="h-20 w-20 shrink-0 rounded-2xl object-cover" />
+                <img src={snapshot} alt={t("scan.scannedImage")} className="h-20 w-20 shrink-0 rounded-2xl object-cover" />
               )}
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-medium uppercase tracking-wide text-zinc-500">ผลการวินิจฉัย</p>
-                <h2 className="text-xl font-bold leading-snug text-leaf-900">
-                  {disease?.nameTh ?? top.label}
-                </h2>
+                <p className="text-xs font-medium uppercase tracking-wide text-zinc-500">{t("scan.result")}</p>
+                <h2 className="text-xl font-bold leading-snug text-leaf-900">{text?.name ?? top.label}</h2>
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   {category && (
                     <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ${categoryBadge[category]}`}>
-                      {categoryLabel[category]}
+                      {categoryText(lang, category)}
                     </span>
                   )}
-                  {disease && disease.severity !== "-" && category !== "HEALTHY" && (
+                  {disease && text && disease.severity !== "-" && category !== "HEALTHY" && (
                     <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${severityBadge(disease.severity)}`}>
-                      {disease.severity}
+                      {text.severity}
                     </span>
                   )}
                   <span className="text-xs text-zinc-500">{output.timingMs} ms</span>
@@ -366,55 +358,67 @@ export default function Scanner() {
 
             {diseaseError && (
               <p className="mx-4 mb-4 rounded-xl bg-zinc-50 px-3 py-2 text-sm text-zinc-600">
-                ไม่สามารถโหลดวิธีรักษาจากฐานข้อมูลได้: {diseaseError}
+                {t("scan.diseaseLoadFailed", { msg: tErr(diseaseError) })}
               </p>
             )}
 
-            {disease && !uncertain && (
+            {disease && text && !uncertain && (
               <div className="space-y-3 border-t border-leaf-100 bg-leaf-50/60 p-4">
                 <div>
-                  <h3 className="mb-1 font-bold text-leaf-800">ลักษณะอาการ</h3>
-                  <p className="leading-relaxed text-zinc-800">{disease.symptoms}</p>
+                  <h3 className="mb-1 font-bold text-leaf-800">{t("disease.symptoms")}</h3>
+                  <p className="leading-relaxed text-zinc-800">{text.symptoms}</p>
                 </div>
                 <div>
                   <h3 className="mb-1 font-bold text-citrus-700">
-                    {category === "HEALTHY" ? "คำแนะนำการดูแล" : "วิธีป้องกันและรักษา"}
+                    {t(category === "HEALTHY" ? "disease.care" : "disease.treatment")}
                   </h3>
                   <div className="text-zinc-800">
-                    <TreatmentText text={disease.treatment} />
+                    <TreatmentText text={text.treatment} />
                   </div>
                 </div>
                 <Link href={`/diseases#${disease.label}`} className="inline-block text-sm font-semibold text-leaf-700 underline">
-                  ดูในคลังความรู้
+                  {t("scan.viewInLibrary")}
                 </Link>
               </div>
             )}
 
-            {/* Save */}
+            {/* Save — members only */}
             <div className="space-y-3 border-t border-leaf-100 p-4">
-              {saveState === "saved" ? (
+              {authLoading ? (
+                <div className="h-12 animate-pulse rounded-2xl bg-zinc-100" />
+              ) : !user ? (
+                <div className="rounded-2xl bg-citrus-50 p-4 ring-1 ring-citrus-100">
+                  <p className="text-sm leading-relaxed text-zinc-800">{t("scan.guestSave")}</p>
+                  <Link
+                    href="/login"
+                    className="mt-3 flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-citrus-500 font-bold text-white shadow active:bg-citrus-600"
+                  >
+                    <LogIn className="h-5 w-5" /> {t("scan.guestSaveBtn")}
+                  </Link>
+                </div>
+              ) : saveState === "saved" ? (
                 <div className="flex items-center justify-between gap-3">
                   <p className="flex items-center gap-2 font-semibold text-leaf-700">
-                    <CheckCircle2 className="h-5 w-5" /> บันทึกผลเรียบร้อย
+                    <CheckCircle2 className="h-5 w-5 shrink-0" /> {t("scan.saved")}
                   </p>
-                  <Link href="/history" className="text-sm font-semibold text-leaf-700 underline">
-                    ดูประวัติ
+                  <Link href="/history" className="shrink-0 text-sm font-semibold text-leaf-700 underline">
+                    {t("scan.viewHistory")}
                   </Link>
                 </div>
               ) : (
                 <>
                   <label className="block">
-                    <span className="mb-1 block text-sm font-medium text-zinc-700">บันทึกเพิ่มเติม (ไม่บังคับ)</span>
+                    <span className="mb-1 block text-sm font-medium text-zinc-700">{t("scan.noteLabel")}</span>
                     <input
                       type="text"
                       value={note}
                       maxLength={500}
                       onChange={(e) => setNote(e.target.value)}
-                      placeholder="เช่น แปลง A แถวที่ 3"
-                      className="w-full rounded-xl border border-zinc-300 bg-white px-3 py-3 text-base outline-none focus:border-leaf-500 focus:ring-2 focus:ring-leaf-200"
+                      placeholder={t("scan.notePlaceholder")}
+                      className={inputClass}
                     />
                   </label>
-                  {saveError && <p className="text-sm text-red-700">{saveError}</p>}
+                  {saveError && <p className="text-sm text-red-700">{tErr(saveError)}</p>}
                   <button
                     type="button"
                     onClick={save}
@@ -422,7 +426,7 @@ export default function Scanner() {
                     className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-citrus-500 font-bold text-white shadow active:bg-citrus-600 disabled:opacity-60"
                   >
                     {saveState === "saving" ? <Loader2 className="h-5 w-5 animate-spin" /> : <Save className="h-5 w-5" />}
-                    บันทึกผลการตรวจ
+                    {t("scan.save")}
                   </button>
                 </>
               )}
@@ -435,13 +439,7 @@ export default function Scanner() {
 
       {/* Thumb-zone controls */}
       <section className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 mt-4 bg-gradient-to-t from-leaf-50 via-leaf-50 to-leaf-50/0 px-4 pb-3 pt-6">
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*"
-          onChange={onPickFile}
-          className="hidden"
-        />
+        <input ref={fileInputRef} type="file" accept="image/*" onChange={onPickFile} className="hidden" />
         {cameraOn ? (
           <div className="grid grid-cols-[1fr_auto] gap-3">
             <button
@@ -451,12 +449,12 @@ export default function Scanner() {
               className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-leaf-600 text-lg font-bold text-white shadow-lg active:bg-leaf-700 disabled:opacity-60"
             >
               {scanning ? <Loader2 className="h-6 w-6 animate-spin" /> : <ScanLine className="h-6 w-6" />}
-              สแกนภาพนี้
+              {t("scan.scanThis")}
             </button>
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              aria-label="ถ่าย/เลือกรูป"
+              aria-label={t("scan.pickImage")}
               className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white text-leaf-700 shadow ring-1 ring-leaf-200"
             >
               <ImageUp className="h-6 w-6" />
@@ -471,7 +469,7 @@ export default function Scanner() {
               className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-leaf-600 text-base font-bold text-white shadow-lg active:bg-leaf-700 disabled:opacity-60"
             >
               {cameraStarting ? <Loader2 className="h-5 w-5 animate-spin" /> : <Camera className="h-5 w-5" />}
-              เปิดกล้องสด
+              {t("scan.openCamera")}
             </button>
             <button
               type="button"
@@ -480,7 +478,7 @@ export default function Scanner() {
               className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-citrus-500 text-base font-bold text-white shadow-lg active:bg-citrus-600 disabled:opacity-60"
             >
               <ImageUp className="h-5 w-5" />
-              ถ่าย/เลือกรูป
+              {t("scan.pickImage")}
             </button>
             {imageUrl && output && (
               <button
@@ -489,7 +487,7 @@ export default function Scanner() {
                 disabled={scanning}
                 className="col-span-2 flex h-11 items-center justify-center gap-2 rounded-2xl bg-white text-sm font-semibold text-leaf-700 ring-1 ring-leaf-200"
               >
-                <RotateCcw className="h-4 w-4" /> สแกนรูปนี้อีกครั้ง
+                <RotateCcw className="h-4 w-4" /> {t("scan.rescan")}
               </button>
             )}
           </div>
@@ -503,16 +501,16 @@ function Corner({ className }: { className: string }) {
   return <span className={`absolute h-10 w-10 border-citrus-400 ${className}`} />;
 }
 
-function ModelBadge({ state }: { state: ModelState }) {
+function ModelBadge({ state, label }: { state: ModelState; label: string }) {
   const map = {
-    loading: { text: "กำลังโหลดโมเดล", cls: "bg-white/15 text-white", icon: <Loader2 className="h-3.5 w-3.5 animate-spin" /> },
-    ready: { text: "พร้อมใช้งาน", cls: "bg-citrus-500 text-white", icon: <CheckCircle2 className="h-3.5 w-3.5" /> },
-    error: { text: "โหลดโมเดลไม่ได้", cls: "bg-red-600 text-white", icon: <AlertTriangle className="h-3.5 w-3.5" /> },
+    loading: { cls: "bg-black/55 text-white", icon: <Loader2 className="h-3.5 w-3.5 animate-spin" /> },
+    ready: { cls: "bg-citrus-500 text-white", icon: <CheckCircle2 className="h-3.5 w-3.5" /> },
+    error: { cls: "bg-red-600 text-white", icon: <AlertTriangle className="h-3.5 w-3.5" /> },
   }[state];
   return (
-    <span className={`flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold ${map.cls}`}>
+    <span className={`flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold shadow ${map.cls}`}>
       {map.icon}
-      {map.text}
+      {label}
     </span>
   );
 }

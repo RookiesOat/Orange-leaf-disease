@@ -1,0 +1,8 @@
+import type { Metadata } from "next";
+import LoginView from "@/components/LoginView";
+
+export const metadata: Metadata = { title: "เข้าสู่ระบบ / Log in" };
+
+export default function LoginPage() {
+  return <LoginView />;
+}

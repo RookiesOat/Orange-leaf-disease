@@ -121,7 +121,7 @@ class EdgeImpulseClassifier {
       script.id = SCRIPT_ID;
       script.src = SCRIPT_SRC;
       script.async = true;
-      script.onerror = () => fail(new Error("โหลดไฟล์โมเดลไม่สำเร็จ"));
+      script.onerror = () => fail(new Error("Failed to load /model/edge-impulse-standalone.js"));
       document.body.appendChild(script);
     });
 
@@ -138,7 +138,7 @@ class EdgeImpulseClassifier {
 
     const srcW = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
     const srcH = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight;
-    if (!srcW || !srcH) throw new Error("ภาพยังไม่พร้อม กรุณาลองใหม่");
+    if (!srcW || !srcH) throw new Error("model.notReady");
 
     const side = Math.min(srcW, srcH);
     const sx = (srcW - side) / 2;
@@ -166,7 +166,7 @@ class EdgeImpulseClassifier {
   async classify(source: ImageSource): Promise<ClassifyOutput> {
     await this.init();
     const m = this.module!;
-    if (this.busy) throw new Error("กำลังประมวลผลภาพก่อนหน้า");
+    if (this.busy) throw new Error("model.busy");
     this.busy = true;
 
     const started = performance.now();

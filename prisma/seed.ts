@@ -1,4 +1,5 @@
 import "dotenv/config";
+import bcrypt from "bcryptjs";
 import { PrismaClient } from "../lib/generated/prisma/client";
 import { createPgAdapter } from "../lib/db-adapter";
 
@@ -127,15 +128,144 @@ const diseases: Seed[] = [
   },
 ];
 
+type SeedEn = {
+  nameEn: string;
+  categoryEn: string;
+  severityEn: string;
+  symptomsEn: string;
+  treatmentEn: string;
+};
+
+const CATEGORY_EN = { DISEASE: "Disease / Disorder", HEALTHY: "Healthy", UNKNOWN: "Unknown" } as const;
+
+// English content, keyed by model label
+const english: Record<string, Omit<SeedEn, "categoryEn">> = {
+  Powdery_Mildew: {
+    nameEn: "Powdery Mildew",
+    severityEn: "Watch",
+    symptomsEn:
+      "Caused by the fungus Oidium sp. A white, flour-like powder appears on young leaves, shoots and young fruit, mostly on the upper leaf surface. Infected leaves curl, twist, stay small and may yellow and drop. Outbreaks are worst in cool, dry weather with high night-time humidity (late rainy season into winter).",
+    treatmentEn:
+      "1) Prune to open the canopy so sunlight reaches inside and humidity drops.\n2) Remove heavily infected leaves and shoots and destroy them away from the orchard.\n3) Spray wettable sulfur (80% WP) at 30–40 g per 20 L of water; avoid spraying above 32°C.\n4) For severe outbreaks use a triazole fungicide such as triforine or hexaconazole at label rates, every 7–10 days, rotating fungicide groups to prevent resistance.\n5) Biological option: Bacillus subtilis, sprayed in the evening.",
+  },
+  Shot_Hole: {
+    nameEn: "Shot Hole Leaf Spot",
+    severityEn: "Watch",
+    symptomsEn:
+      "Small round brown to purplish-red spots appear on leaves with a pale yellow halo. The tissue in the centre dries and falls out, leaving leaves riddled with holes as if hit by shotgun pellets. Badly affected leaves yellow and drop early. Usually associated with fungal or bacterial pathogens during prolonged wet weather.",
+    treatmentEn:
+      "1) Rake up fallen leaves and cut out infected twigs; burn or bury them.\n2) Avoid overhead sprinklers that keep foliage wet; water at the base of the tree.\n3) Spray a copper fungicide (copper oxychloride or copper hydroxide) at label rates every 7–14 days during wet periods.\n4) If fungal, rotate mancozeb and chlorothalonil as recommended.\n5) Keep trees vigorous with balanced fertiliser; avoid excess nitrogen.",
+  },
+  blackspotted_orange: {
+    nameEn: "Citrus Black Spot (Fruit)",
+    severityEn: "Severe",
+    symptomsEn:
+      "Caused by the fungus Phyllosticta citricarpa (Guignardia citricarpa). Round black or dark-brown lesions form on the rind with raised reddish-brown margins and sunken grey centres, often with tiny black dots (pycnidia). Lesions usually appear as fruit approach maturity, spoiling appearance and market value, and can cause premature fruit drop.",
+    treatmentEn:
+      "1) Collect and destroy fallen infected fruit and leaves under the canopy – they are the main inoculum source.\n2) Mulch under trees with straw or dry grass to reduce spore splash from leaf litter.\n3) Spray copper or mancozeb from early fruit set, every 3–4 weeks.\n4) Rotate with a strobilurin such as azoxystrobin according to the label.\n5) Prune out dead wood, which harbours the fungus, and grade out infected fruit after harvest.",
+  },
+  canker_leaf: {
+    nameEn: "Citrus Canker (Leaf)",
+    severityEn: "Severe",
+    symptomsEn:
+      "Caused by the bacterium Xanthomonas citri subsp. citri. Lesions start as small water-soaked spots, then become raised, corky, light- to dark-brown scabs surrounded by a yellow halo, visible on both sides of the leaf. Spreads rapidly with wind-driven rain and often enters through feeding wounds made by the citrus leafminer.",
+    treatmentEn:
+      "1) Prune and burn infected twigs and leaves; disinfect tools with 70% alcohol or diluted bleach.\n2) Control citrus leafminer during flushing (e.g. imidacloprid or petroleum spray oil) to reduce entry wounds.\n3) Spray copper hydroxide or copper oxychloride every 7–10 days during new flushes and the rainy season.\n4) Plant windbreaks around the orchard to limit spread by wind and rain.\n5) Use certified disease-free planting material.",
+  },
+  canker_orange: {
+    nameEn: "Citrus Canker (Fruit)",
+    severityEn: "Severe",
+    symptomsEn:
+      "Caused by Xanthomonas citri subsp. citri, as on leaves. Raised, hard, brown, rough scab-like lesions form on the rind, some with a yellow or water-soaked margin. Lesions may merge into large patches; badly affected fruit crack, drop early and cannot be sold as quality fresh fruit.",
+    treatmentEn:
+      "1) Remove infected fruit from the tree and the ground and bury or burn them away from the orchard.\n2) Spray copper from petal fall through young fruit, every 2–3 weeks, especially before rain.\n3) Control leafminer and other insects that wound the rind.\n4) Plant windbreaks and avoid working among wet trees to limit spread.\n5) Clean tools, crates and vehicles when moving between orchards.",
+  },
+  citrus_yellow_leaf: {
+    nameEn: "Citrus Greening (HLB) / Yellow Leaf",
+    severityEn: "Severe",
+    symptomsEn:
+      "Huanglongbing (HLB) is caused by the phloem bacterium Candidatus Liberibacter asiaticus and spread by the Asian citrus psyllid (Diaphorina citri). Leaves show asymmetric blotchy yellow mottling across the midrib, become small and upright, and veins may thicken and yellow. Fruit are small, lopsided, stay green at the stylar end, taste bitter-sour and have aborted seeds. Trees decline and eventually die. There is no cure.",
+    treatmentEn:
+      "1) Remove and destroy clearly infected trees promptly to eliminate the inoculum (they cannot be cured).\n2) Control the Asian citrus psyllid strictly, especially during flushing, rotating petroleum spray oil, imidacloprid or thiamethoxam per label.\n3) Plant only certified disease-free nursery trees grown under insect-proof screens.\n4) Remove psyllid host plants such as orange jasmine (Murraya paniculata) near the orchard.\n5) Apply foliar nutrients (zinc, manganese, magnesium) to prolong the productive life of early-symptom trees.\n*Note: Yellowing can also be caused by nutrient deficiency (N, Mg, Zn). Send samples to an official plant-disease laboratory to confirm HLB.",
+  },
+  fresh_orange: {
+    nameEn: "Fresh Healthy Orange",
+    severityEn: "Normal",
+    symptomsEn:
+      "Smooth rind with an even orange to yellow-orange colour typical of the variety, glossy with full oil glands, no lesions, bruises or insect damage. Fresh stem end; the fruit is firm and heavy – ready for harvest or sale.",
+    treatmentEn:
+      "1) Harvest in the cool morning; clip the stem close to the fruit instead of pulling, which tears the stem end.\n2) Place fruit gently into padded containers – bruises let rot fungi in.\n3) Grade out damaged fruit before packing and store in a cool, shaded, ventilated place.\n4) Keep up normal orchard care: irrigation, fertiliser and pest and disease monitoring.",
+  },
+  green_orange: {
+    nameEn: "Green / Immature Orange",
+    severityEn: "Normal",
+    symptomsEn:
+      "The rind is still green and the fruit is still developing or not fully mature. Smooth skin with no abnormal lesions. (Some tropical varieties, such as tangerines grown in Thailand, can stay green when ripe – also judge by fruit age and sweetness.)",
+    treatmentEn:
+      "1) Do not harvest yet; let fruit reach full maturity for the variety (usually 8–10 months after bloom).\n2) During fruit enlargement water evenly; avoid wide dry–wet swings that cause splitting.\n3) Apply a potassium-rich fertiliser (e.g. 13-13-21) 1–2 months before harvest to improve sweetness and quality.\n4) Watch for fruit flies, fruit borers, black spot and canker, which attack young fruit.",
+  },
+  healthy_leaf: {
+    nameEn: "Healthy Citrus Leaf",
+    severityEn: "Normal",
+    symptomsEn:
+      "Leaves are evenly dark green, smooth and glossy, of normal size and shape for the variety, with no spots, white powder, yellow mottling, leafminer trails or distortion.",
+    treatmentEn:
+      "1) Continue routine care: regular irrigation and organic plus mineral fertiliser according to growth stage.\n2) Scout the orchard at least weekly, especially during flushing, for leafminer, psyllids and canker.\n3) Prune after harvest to keep the canopy open.\n4) Keep the orchard clean by removing weeds and plant debris that harbour disease.",
+  },
+  rotten_orange: {
+    nameEn: "Rotten Orange",
+    severityEn: "Severe",
+    symptomsEn:
+      "The fruit is soft and watery with a sour, foul smell and brown rind. Green mould (Penicillium digitatum), blue mould (Penicillium italicum) or white-to-black fungal growth may be visible. Rot usually starts from wounds during harvest or transport, or in over-ripe fruit, and spreads quickly to neighbouring fruit.",
+    treatmentEn:
+      "1) Remove rotten fruit immediately and destroy or bury it away from the orchard and packing house – never pile it under trees.\n2) Harvest carefully to avoid rind wounds and do not pick wet fruit.\n3) Wash fruit with clean water or use an approved post-harvest fungicide dip (e.g. imazalil, thiabendazole) as directed.\n4) Disinfect crates, containers and storage rooms.\n5) Store fruit cool (about 5–8°C for tangerines), well ventilated and not packed too tightly.",
+  },
+  unknows: {
+    nameEn: "Unidentifiable / Not a citrus leaf or fruit",
+    severityEn: "-",
+    symptomsEn:
+      "The photo may be blurry, too dark or too bright, taken too far away, or not of a citrus leaf or fruit, so the system cannot make a diagnosis.",
+    treatmentEn:
+      "1) Move closer so the leaf or fruit fills the aiming frame.\n2) Shoot in good light and avoid backlighting.\n3) Hold the phone steady and tap to focus before scanning.\n4) Photograph one leaf or fruit at a time against an uncluttered background.",
+  },
+};
+
+// Demo accounts (passwords are reset to these values every time the seed runs)
+const users = [
+  {
+    username: "admin",
+    password: "admin1234",
+    role: "ADMIN" as const,
+    fullName: "ผู้ดูแลระบบ (Admin)",
+    farmName: null,
+  },
+  {
+    username: "farmer1",
+    password: "123456",
+    role: "USER" as const,
+    fullName: "สมชาย รักสวนส้ม",
+    farmName: "สวนส้มสายน้ำผึ้งแปลง A",
+  },
+];
+
 async function main() {
   for (const d of diseases) {
-    await prisma.disease.upsert({
-      where: { label: d.label },
-      update: d,
-      create: d,
+    const en = english[d.label];
+    if (!en) throw new Error(`Missing English seed data for ${d.label}`);
+    const data = { ...d, ...en, categoryEn: CATEGORY_EN[d.category] };
+    await prisma.disease.upsert({ where: { label: d.label }, update: data, create: data });
+  }
+  console.log(`Seeded ${diseases.length} disease classes (TH + EN).`);
+
+  for (const { password, ...u } of users) {
+    const passwordHash = await bcrypt.hash(password, 10);
+    await prisma.user.upsert({
+      where: { username: u.username },
+      update: { ...u, passwordHash },
+      create: { ...u, passwordHash },
     });
   }
-  console.log(`Seeded ${diseases.length} disease classes.`);
+  console.log(`Seeded ${users.length} demo users: ${users.map((u) => u.username).join(", ")}.`);
 }
 
 main()
