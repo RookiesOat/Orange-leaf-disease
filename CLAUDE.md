@@ -131,8 +131,9 @@ jose (JWT), bcryptjs, lucide-react.
   sees own history/stats), `ADMIN` (`/admin`: all scans, CSV export, user management, global AI settings).
 - Session = HS256 JWT (`jose`) in HttpOnly cookie `somdee_session`, 7 days. `lib/auth.ts`
   (`server-only`) signs/verifies and **re-loads the user from the DB on every request**, so
-  role changes and deletions apply immediately. `secure` follows the request protocol so a
-  contest laptop on plain HTTP over LAN still works.
+  role changes and deletions apply immediately. `secure` follows the browser's protocol
+  (reverse-proxy headers included, see Deployment) so HTTPS behind IIS/Cloudflare gets a
+  Secure cookie and a contest laptop on plain HTTP over LAN still works.
 - **Never call `cookies()` in the root layout** (`cacheComponents`). Client state comes from
   `AuthProvider` → `GET /api/auth/me`. Route handlers read `req.cookies` via
   `getSessionUser` / `requireUser` / `requireAdmin` — every admin route checks role server-side.
@@ -203,6 +204,7 @@ prisma/
                         AppSettings (single row, updatedById → User, SetNull)
   seed.ts               11 classes TH+EN + demo users + AppSettings row (upsert, safe to re-run)
 prisma.config.ts        Schema path, seed command (tsx), DATABASE_URL
+ecosystem.config.js     PM2 (cluster ×2, port 3344, logs in ./logs/) — see Deployment
 public/model/           ⛔ Edge Impulse model — see rules above
 ```
 
@@ -236,6 +238,37 @@ npx prisma db push      # ask first (see Database)
 npx prisma db seed      # ask first
 npx next typegen        # regenerate RouteContext types after adding routes (tsc needs them)
 ```
+
+### Deploy / reload with PM2 (Windows server, port 3344)
+
+```bash
+npm ci                              # also runs prisma generate (postinstall)
+npm run build
+pm2 start ecosystem.config.js       # first time: 2 cluster instances on 0.0.0.0:3344
+pm2 reload orange-leaf-disease      # after each new build: zero-downtime reload
+pm2 save                            # remember the process list (restore with pm2 resurrect)
+pm2 logs orange-leaf-disease        # or ./logs/pm2-out.log, ./logs/pm2-error.log
+```
+
+## Deployment (PM2 + reverse proxy)
+
+- `ecosystem.config.js` (CommonJS, has its own ESLint override): app `orange-leaf-disease`,
+  `script: ./node_modules/next/dist/bin/next` run by Node directly (never `npm start`: on
+  Windows that spawns cmd.exe windows and breaks cluster mode), `args: start -p 3344 -H
+  0.0.0.0`, cluster × 2, `max_memory_restart: 512M`, logs in `./logs/` (gitignored, folder
+  created by the config). Port **3344** because 3000 belongs to another app on the server.
+- **No secrets in the ecosystem file.** `.env` (`DATABASE_URL`, `AUTH_SECRET`,
+  `DEMO_LOGIN`) is loaded by Next.js from `cwd` (pinned to the project folder). After editing
+  `.env`, run `pm2 reload orange-leaf-disease`. Set `DEMO_LOGIN="0"` on a public server.
+- Always `npm run build` before `pm2 reload`; `next start` serves the existing `.next`.
+- HTTPS is terminated at the proxy (IIS ARR / Cloudflare). The live camera needs the page on
+  `https://`; Node itself stays plain HTTP on 3344. Keep 3344 closed in the firewall to the
+  internet if all traffic goes through the proxy.
+- Session cookie `Secure` flag: `isHttps(req)` in `lib/auth.ts` is true if **any** of
+  `X-Forwarded-Proto: https` (first hop), `Forwarded: proto=https`, Cloudflare `CF-Visitor`,
+  IIS `X-ARR-SSL` or the request protocol says HTTPS. Not "first header wins": Next.js adds
+  `X-Forwarded-Proto: http` itself when the proxy sends none. Logout clears the cookie with
+  the same `Secure` value.
 
 ## Testing notes
 

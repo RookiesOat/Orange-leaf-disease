@@ -46,13 +46,34 @@ export async function setSessionCookie(res: NextResponse, req: NextRequest, user
   });
 }
 
-export function clearSessionCookie(res: NextResponse) {
-  res.cookies.set(SESSION_COOKIE, "", { httpOnly: true, sameSite: "lax", path: "/", maxAge: 0 });
+/** Delete the session cookie with the same attributes it was set with (incl. Secure). */
+export function clearSessionCookie(res: NextResponse, req: NextRequest) {
+  res.cookies.set(SESSION_COOKIE, "", { httpOnly: true, sameSite: "lax", secure: isHttps(req), path: "/", maxAge: 0 });
 }
 
-function isHttps(req: NextRequest) {
-  const forwarded = req.headers.get("x-forwarded-proto");
-  return (forwarded?.split(",")[0].trim() ?? req.nextUrl.protocol.replace(":", "")) === "https";
+/**
+ * Did the *browser* use HTTPS? Behind a reverse proxy (IIS ARR, Cloudflare, nginx) Node on
+ * port 3344 only sees plain HTTP, so HTTPS counts if ANY of these says so:
+ *  - `X-Forwarded-Proto: https` (first hop; Cloudflare, nginx, IIS with the server variable set)
+ *  - `Forwarded: proto=https` (RFC 7239)
+ *  - `CF-Visitor: {"scheme":"https"}` (Cloudflare)
+ *  - `X-ARR-SSL` (IIS Application Request Routing adds it for HTTPS requests)
+ *  - the request's own protocol
+ * "Any", not "first header wins": Next.js fills in `X-Forwarded-Proto: http` itself when the
+ * proxy didn't send one, which must not hide the other headers. Plain HTTP on the LAN → no
+ * Secure flag, so a contest laptop still works. A spoofed header can only make the cookie
+ * stricter (Secure), never weaker, so trusting these is safe.
+ */
+export function isHttps(req: NextRequest) {
+  const h = req.headers;
+  const first = (v: string | null) => v?.split(",")[0].trim().toLowerCase() ?? "";
+  return (
+    first(h.get("x-forwarded-proto")) === "https" ||
+    /(?:^|;)\s*proto="?https"?\s*(?:;|$)/.test(first(h.get("forwarded"))) ||
+    /"scheme"\s*:\s*"https"/i.test(h.get("cf-visitor") ?? "") ||
+    !!h.get("x-arr-ssl") ||
+    req.nextUrl.protocol === "https:"
+  );
 }
 
 /**
