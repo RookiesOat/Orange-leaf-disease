@@ -154,6 +154,7 @@
 
 ### 3.1 สถาปัตยกรรมระบบ (System Architecture)
 
+<!-- diagram: arch-diagram -->
 ```mermaid
 flowchart LR
   subgraph Phone["มือถือ: Android Chrome / iOS Safari"]
@@ -189,6 +190,7 @@ flowchart LR
 
 ### 3.2 ผังกระบวนการวินิจฉัยและคัดกรองภาพ (Inference & Gatekeeper Pipeline)
 
+<!-- diagram: pipeline-diagram -->
 ```mermaid
 flowchart TD
   A["ผู้ใช้เปิดกล้องสด หรืออัปโหลด/ถ่ายรูป"] --> B{"โหมดการสแกน"}
@@ -236,6 +238,7 @@ flowchart TD
 
 #### 3.3.1 ER Diagram
 
+<!-- diagram: er-diagram -->
 ```mermaid
 erDiagram
   User ||--o{ ScanHistory : "บันทึก (onDelete Cascade)"

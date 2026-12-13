@@ -208,6 +208,23 @@ ecosystem.config.js     PM2 (cluster ×2, port 3344, logs in ./logs/) — see De
 docs/
   RESEARCH_SUMMARY.md   Thai summary for the 5-chapter research report (architecture, DB, tests)
   DEPLOY_SERVER_PM2.md  Thai step-by-step guide: Windows Server + PM2 (3344), HTTPS proxy, backup
+  REPORT_TH.md          Thai contest report (NEiP17, ch. 1–5 ≤ 20 pages + appendix ≤ 10); [เติมข้อมูล: …] = to fill
+  REPORT_TH.docx        Generated from REPORT_TH.md — don't edit by hand, rebuild instead
+  REPORT_EN.md / .docx  English contest report (the one submitted; same data as REPORT_TH.md — keep both in
+                        sync). Build with `node scripts/build-docx.mjs en` (front matter i, ii, iii)
+  images/               Report pictures: *-diagram.png / report-*.png (rendered Mermaid), th/ and en/
+                        phone screenshots, Edge Impulse captures (*.jpg, originals — never overwrite)
+                        → processed/*.png crops, qr-code.png (https://somdee.wr.ac.th)
+  sample-photos/        Optional real citrus photos for result.png (non-citrus-*.jpg = warning test)
+scripts/build-docx.mjs  Markdown → Word (A4, 2 cm, TH SarabunPSK 16/18 pt, 1.15, page no. top right):
+                        `node scripts/build-docx.mjs [th|en]`. Embeds ![alt](images/x.png "h=CM") (consecutive
+                        lines = one row) and <!-- diagram: NAME --> mermaid blocks; missing file → dashed box
+scripts/render-diagrams.mjs   Mermaid blocks tagged <!-- diagram: NAME [h=CM] --> → docs/images/NAME.png
+scripts/capture-screenshots.mjs  390×844 @2x TH+EN screenshots via `next start` :3457 (run `npm run build`
+                        first) and demo login; saves 2 example scans for farmer1 and deletes them again
+scripts/prepare-images.mjs  Crops the Edge Impulse .jpg captures and result1/2.jpg (phone photos) into docs/images/processed/ and
+                        writes docs/images/qr-code.png (`qrcode` devDependency)
+scripts/browser.mjs     Finds the installed Chrome/Edge for puppeteer-core (devDependency; CHROME_PATH)
 public/model/           ⛔ Edge Impulse model — see rules above
 ```
 
